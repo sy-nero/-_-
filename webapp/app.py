@@ -832,15 +832,19 @@ def api_import():
                     "skipped_list": result["skipped"][:200]})
 
 
-def _run_import(campaign, rows, group: str, prefix: str) -> dict:
-    """ייבוא משותף לקובץ מהדפדפן ולשיחת החיפוש."""
+def _run_import(campaign, rows, group: str, prefix: str, recontact: bool = False) -> dict:
+    """
+    ייבוא משותף לקובץ מהדפדפן ולשיחת החיפוש.
+    recontact: פנייה חוזרת, גם למי שקיבל מייל בקמפיין אחר (חוץ ממי שענה).
+    """
     source = _ensure_source(campaign)
     storage = Storage(leads_db_path(source), campaign=source)
     keys, names = _scope(store.get(campaign["id"]))
     known = importer.known_addresses(config.data_dir, own=importer.own_key(storage),
                                      scope=keys, sent_keys=names)
     result = importer.import_contacts(storage, rows, prefix=f"{prefix}{campaign['id']}",
-                                      known=known, default_group=group)
+                                      known=known, default_group=group,
+                                      recontact=recontact)
     titles = importer.campaign_titles(store)
     reasons = {}
     for item in result["skipped"]:
@@ -1470,7 +1474,8 @@ def campaign_upload(campaign_id):
         flash("לא מצאתי עמודת מייל בקובץ. צריכה להיות עמודה בשם 'מייל' או 'email'.")
         return redirect(url_for("add_recipients_page", campaign_id=campaign_id))
 
-    result = _run_import(campaign, rows, (request.form.get("group") or "").strip(), "upload")
+    result = _run_import(campaign, rows, (request.form.get("group") or "").strip(), "upload",
+                         recontact=request.form.get("recontact") == "1")
     groups = {}
     for item in result["added"]:
         groups[item["group"] or "ללא קבוצה"] = groups.get(item["group"] or "ללא קבוצה", 0) + 1

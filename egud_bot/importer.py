@@ -158,19 +158,28 @@ def known_addresses(data_dir: str, own: str = "", scope=None, sent_keys=None) ->
     כתובת שחזרה נחשבת בכל מקרה: היא לא קיימת, אצל אף אחד.
     """
     sent, bounced, pending, unsub, mine = set(), set(), {}, set(), set()
+    replied = set()
     log_done = False
     for conn, table, key in _lead_connections(data_dir):
         in_scope = scope is None or key in scope or key == own
         try:
             rows = conn.execute(
-                f"SELECT lower(email) AS e, status, bounced_at FROM {table} "
+                f"SELECT lower(email) AS e, status, bounced_at, replied_at FROM {table} "
                 "WHERE email IS NOT NULL AND email != ''").fetchall()
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("לא הצלחתי לקרוא את %s: %s", table, exc)
-            continue
+        except Exception:  # noqa: BLE001 — מאגר ישן בלי עמודת replied_at
+            try:
+                rows = conn.execute(
+                    f"SELECT lower(email) AS e, status, bounced_at, NULL AS replied_at "
+                    f"FROM {table} WHERE email IS NOT NULL AND email != ''").fetchall()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("לא הצלחתי לקרוא את %s: %s", table, exc)
+                continue
         for r in rows:
             if r["bounced_at"]:
                 bounced.add(r["e"])
+            # מי שענה לנו (בכל קמפיין) לא מקבל "פנייה חוזרת" קרה: מטפלים בו ביד
+            if r["replied_at"]:
+                replied.add(r["e"])
             if not in_scope:
                 continue
             if r["status"] == "emailed":
@@ -195,7 +204,7 @@ def known_addresses(data_dir: str, own: str = "", scope=None, sent_keys=None) ->
         except Exception:  # noqa: BLE001
             pass
     return {"sent": sent, "pending": pending, "own": mine, "bounced": bounced,
-            "unsubscribed": unsub}
+            "unsubscribed": unsub, "replied": replied}
 
 
 def key_for(source: str, path: str) -> str:
@@ -217,8 +226,14 @@ def campaign_titles(store) -> dict:
 
 
 # ---------------------------- הייבוא ----------------------------
-def check_address(email: str, known: dict, seen: set) -> tuple[str, str]:
-    """(הכתובת אחרי תיקון, סיבה לא להכניס או "")."""
+def check_address(email: str, known: dict, seen: set,
+                  recontact: bool = False) -> tuple[str, str]:
+    """
+    (הכתובת אחרי תיקון, סיבה לא להכניס או "").
+
+    recontact: פנייה חוזרת. מי שכבר קיבל מאיתנו מייל בקמפיין אחר נכנס,
+    חוץ ממי שענה לנו. כל שאר הבדיקות (הסרה, חזר, ממתין, כפול) נשארות.
+    """
     email = emailcheck.fix_typo(re.sub(r"[^\w.@+-]", "", (email or "").lower()))
     if not email:
         return email, "אין כתובת מייל"
@@ -233,7 +248,10 @@ def check_address(email: str, known: dict, seen: set) -> tuple[str, str]:
     if email in known.get("own", ()):
         return email, "כבר ברשימה של הקמפיין הזה"
     if email in known["sent"]:
-        return email, "כבר קיבל מאיתנו מייל"
+        if not recontact:
+            return email, "כבר קיבל מאיתנו מייל"
+        if email in known.get("replied", ()):
+            return email, "כבר ענה לנו בעבר"
     if email in known["pending"]:
         return email, "pending:" + known["pending"][email]
     reason = emailcheck.check(email, known["bounced"])
@@ -243,7 +261,7 @@ def check_address(email: str, known: dict, seen: set) -> tuple[str, str]:
 
 
 def import_contacts(storage, rows: list[dict], prefix: str, known: dict,
-                    default_group: str = "") -> dict:
+                    default_group: str = "", recontact: bool = False) -> dict:
     """
     מכניס את מי שעבר את הבדיקות למאגר של הקמפיין (status='found').
     מחזיר {"added": [...], "skipped": [{name, email, reason}], "columns": {...}}.
@@ -259,7 +277,7 @@ def import_contacts(storage, rows: list[dict], prefix: str, known: dict,
             return str(row.get(col) or "").strip() if col else ""
 
         raw_name = get("name")
-        email, reason = check_address(get("email"), known, seen)
+        email, reason = check_address(get("email"), known, seen, recontact=recontact)
         name = clean_name(raw_name) or raw_name or email
         if reason:
             skipped.append({"name": raw_name or email, "email": email, "reason": reason})
