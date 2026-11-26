@@ -953,6 +953,8 @@ def send_page(campaign_id):
     all_pool = request.args.get("all") == "1"
     run_id = "" if all_pool or not run else str(run["id"])
     pending = st.leads_to_email(limit, run_id=run_id)
+    # כתובת בדיקה תמיד בראש הרשימה, כדי שאפשר יהיה לשלוח אליה קודם
+    pending = sorted(pending, key=lambda lead: not _is_internal_test(lead))
     boxes = sender_box.SenderStore()
     own_boxes = boxes.for_client(_client_of(campaign))
     sender_id = sender_box.norm_id(_col(campaign, "sender_id"))
