@@ -38,7 +38,8 @@ from egud_bot.storage import Storage, REAL_CLICK  # noqa: E402
 from egud_bot import senders as sender_box  # noqa: E402
 from egud_bot import importer  # noqa: E402
 from egud_bot.clients import ClientStore, TX_KINDS  # noqa: E402
-from egud_bot.page_leads import PageLeadStore  # noqa: E402
+from egud_bot.page_leads import PageLeadStore
+from egud_bot import lead_score  # noqa: E402
 
 app = Flask(__name__)
 app.secret_key = config.flask_secret_key
@@ -1660,6 +1661,9 @@ def recipients_csv(campaign_id):
 _PAGE_LEADS = None
 _TRACK_RE = __import__("re").compile(r"^[A-Za-z0-9_-]{8,64}$")
 XRAY_TOPICS = ("מכירות", "רווחיות", "תזרים", "צמיחה")
+#: שאלות הסינון בעמוד: ותק, עובדים, עיסוק נוסף (התחום הוא טקסט חופשי)
+XRAY_CHOICES = {"years": lead_score.YEARS, "employees": lead_score.YES_NO,
+                "other_job": lead_score.YES_NO}
 
 
 def page_lead_store() -> PageLeadStore:
@@ -1690,18 +1694,25 @@ def xray_page():
     """
     campaign_id = (request.values.get("c") or "").strip()[:10]
     track = (request.values.get("t") or "").strip()[:64]
+    def page(**kw):
+        kw.setdefault("form", {})
+        kw.setdefault("error", "")
+        return render_template("xray.html", choices=XRAY_CHOICES, **kw)
+
     if request.method == "GET":
-        return render_template("xray.html", c=campaign_id, t=track, done=False,
-                               error="", form={}, topics=XRAY_TOPICS)
-    form = {k: (request.form.get(k) or "").strip()[:120] for k in ("name", "phone", "topic")}
+        return page(c=campaign_id, t=track, done=False)
+    form = {k: (request.form.get(k) or "").strip()[:120]
+            for k in ("name", "phone", "field", "years", "employees", "other_job")}
     if request.form.get("website"):            # שדה נסתר: רק בוטים ממלאים אותו
-        return render_template("xray.html", c="", t="", done=True, error="", form={},
-                               topics=XRAY_TOPICS)
+        return page(c="", t="", done=True)
     digits = "".join(ch for ch in form["phone"] if ch.isdigit())
     if not form["name"] or not (9 <= len(digits) <= 12):
-        return render_template("xray.html", c=campaign_id, t=track, done=False,
-                               error="צריך שם מלא ומספר טלפון תקין", form=form,
-                               topics=XRAY_TOPICS)
+        return page(c=campaign_id, t=track, done=False, form=form,
+                    error="צריך שם מלא ומספר טלפון תקין")
+    if not form["field"] or any(form[k] not in v for k, v in XRAY_CHOICES.items()):
+        return page(c=campaign_id, t=track, done=False, form=form,
+                    error="צריך לענות על כל ארבע השאלות")
+    points = lead_score.score(form["years"], form["employees"], form["other_job"])
     lead = None
     try:
         lead = _lead_for_track(campaign_id, track)
@@ -1711,8 +1722,9 @@ def xray_page():
         page="xray", campaign_id=campaign_id if lead else "", track_id=track if lead else "",
         business=(_col(lead, "name") or "") if lead else "",
         email=(_col(lead, "email") or "") if lead else "",
-        name=form["name"], phone=form["phone"],
-        topic=form["topic"] if form["topic"] in XRAY_TOPICS else "")
+        name=form["name"], phone=form["phone"], topic="",
+        field=form["field"], years=form["years"], employees=form["employees"],
+        other_job=form["other_job"], score=points, grade=lead_score.grade(points))
     log = logging.getLogger(__name__)
     saved = mailed = False
     try:
@@ -1728,12 +1740,11 @@ def xray_page():
     if not (saved or mailed):
         # אחרון חביב: הפרטים נשארים ביומן השרת, כדי שאפשר יהיה לשחזר את הליד
         log.error("פנייה מהעמוד לא נשמרה ולא נשלחה: %s", entry)
-    return render_template("xray.html", c="", t="", done=True, error="", form={},
-                           topics=XRAY_TOPICS)
+    return page(c="", t="", done=True)
 
 
 # לאן נשלח מייל על כל פנייה חדשה מעמוד הנחיתה. אפשר לשנות עם משתנה סביבה.
-LEAD_NOTIFY_EMAIL = os.environ.get("LEAD_NOTIFY_EMAIL", "office@sy-nero.com")
+LEAD_NOTIFY_EMAIL = os.environ.get("LEAD_NOTIFY_EMAIL", "office@egud.org.il")
 
 
 def _notify_sender():
@@ -1762,18 +1773,33 @@ def _notify_page_lead(entry: dict) -> None:
     """שולח מייל קצר עם פרטי הפנייה ל-LEAD_NOTIFY_EMAIL."""
     from html import escape
     from egud_bot.mailer import Mailer
-    if not LEAD_NOTIFY_EMAIL:
-        return
-    sender = _notify_sender()
-    if not sender:
-        logging.getLogger(__name__).warning("אין תיבת שליחה עם סיסמה; לא נשלחה התראה על פנייה")
-        return
     try:
         campaign = store.get(int(entry["campaign_id"])) if entry["campaign_id"].isdigit() else None
     except Exception:  # noqa: BLE001 -- שם הקמפיין לא הכרחי להתראה
         campaign = None
-    rows = [("שם", entry["name"]), ("טלפון", entry["phone"]),
-            ("מה הכי מעסיק", entry["topic"] or "לא נבחר"),
+    # ההתראה נשלחת לתיבה שממנה יצא הקמפיין (ומאותה תיבה), כדי שהליד יגיע
+    # למי שמטפלת בתשובות. בלי קמפיין ידוע: לכתובת ההתראות הכללית.
+    sender, to = None, LEAD_NOTIFY_EMAIL
+    try:
+        box = sender_box.as_smtp(sender_box.SenderStore().get(
+            sender_box.norm_id(_col(campaign, "sender_id")))) if campaign else None
+        if box and not sender_box.missing(box):
+            sender, to = box, box["from_email"]
+    except Exception:  # noqa: BLE001 -- נופלים לכתובת הכללית
+        logging.getLogger(__name__).exception("לא הצלחתי לקרוא את תיבת הקמפיין")
+    if not to:
+        return
+    sender = sender or _notify_sender()
+    if not sender:
+        logging.getLogger(__name__).warning("אין תיבת שליחה עם סיסמה; לא נשלחה התראה על פנייה")
+        return
+    g = entry.get("grade") or ""
+    rows = [("דירוג", f"{lead_score.ICONS.get(g, '')} {g} ({entry.get('score', '')} מתוך 5)"),
+            ("שם", entry["name"]), ("טלפון", entry["phone"]),
+            ("תחום העסק", entry.get("field") or "-"),
+            ("כמה שנים העסק קיים", entry.get("years") or "-"),
+            ("מעסיקים עובדים", entry.get("employees") or "-"),
+            ("עיסוק נוסף מלבד העסק", entry.get("other_job") or "-"),
             ("עסק", entry["business"] or "לא ידוע (נכנס לעמוד ישירות)"),
             ("מייל העסק", entry["email"] or "-"),
             ("קמפיין", campaign["title"] if campaign else "-")]
@@ -1788,26 +1814,33 @@ def _notify_page_lead(entry: dict) -> None:
                 user=sender["smtp_user"], password=sender["smtp_password"],
                 from_email=sender["from_email"], from_name="עמוד הרנטגן העסקי",
                 use_ssl=sender["use_ssl"]) as m:
-        m.send(LEAD_NOTIFY_EMAIL, f"ליד חדש לרנטגן עסקי: {who} {entry['phone']}", html, text)
+        m.send(to, f"{lead_score.ICONS.get(g, '')} ליד {g} לרנטגן עסקי: {who} {entry['phone']}".strip(),
+               html, text)
 
 
 @app.route("/page-leads")
 def page_leads_page():
     """הפניות שהגיעו מעמודי הנחיתה, עם העסק והקמפיין שמהם הגיעו."""
     leads = page_lead_store().all()
+    # חם קודם; בתוך כל דירוג, החדש קודם (all() כבר ממוין מהחדש לישן)
+    leads = sorted(leads, key=lambda l: lead_score.ORDER.get(_col(l, "grade"), 3))
     titles = {str(c["id"]): c["title"] for c in store.all()}
     if request.args.get("format") == "csv":
         import csv
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["תאריך", "שם", "טלפון", "מה מעסיק", "עסק", "מייל העסק", "קמפיין"])
+        w.writerow(["דירוג", "ציון", "תאריך", "שם", "טלפון", "תחום", "ותק", "מעסיקים עובדים",
+                    "עיסוק נוסף", "מה מעסיק", "עסק", "מייל העסק", "קמפיין"])
         for l in leads:
-            w.writerow([(l["created_at"] or "")[:16].replace("T", " "), l["name"], l["phone"],
-                        l["topic"], l["business"], l["email"],
+            w.writerow([_col(l, "grade"), _col(l, "score"),
+                        (l["created_at"] or "")[:16].replace("T", " "), l["name"], l["phone"],
+                        _col(l, "field"), _col(l, "years"), _col(l, "employees"),
+                        _col(l, "other_job"), l["topic"], l["business"], l["email"],
                         titles.get(l["campaign_id"] or "", "")])
         return Response("\ufeff" + buf.getvalue(), mimetype="text/csv", headers={
             "Content-Disposition": 'attachment; filename="page-leads.csv"'})
-    return render_template("page_leads.html", leads=leads, titles=titles)
+    return render_template("page_leads.html", leads=leads, titles=titles,
+                           icons=lead_score.ICONS)
 
 
 # ---------------------------- מייל המשך ----------------------------

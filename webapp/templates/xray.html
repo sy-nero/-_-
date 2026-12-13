@@ -98,10 +98,23 @@
         <label for="phone">טלפון</label>
         <input id="phone" name="phone" type="tel" inputmode="tel" required autocomplete="tel"
                placeholder="050-0000000" value="{{ form.get('phone','') }}" dir="ltr" style="text-align:right;">
-        <label for="topic">מה הכי מעסיק אתכם בעסק כרגע? <small>(לא חובה)</small></label>
-        <select id="topic" name="topic">
+        <label for="field">באיזה תחום העסק שלכם?</label>
+        <input id="field" name="field" required placeholder="למשל: קייטרינג, אולם אירועים, חנות בגדים"
+               value="{{ form.get('field','') }}">
+        <label for="years">כמה שנים העסק קיים?</label>
+        <select id="years" name="years" required>
           <option value="">בחירה</option>
-          {% for tp in topics %}<option {{ 'selected' if form.get('topic') == tp }}>{{ tp }}</option>{% endfor %}
+          {% for o in choices.years %}<option {{ 'selected' if form.get('years') == o }}>{{ o }}</option>{% endfor %}
+        </select>
+        <label for="employees">האם אתם מעסיקים עובדים?</label>
+        <select id="employees" name="employees" required>
+          <option value="">בחירה</option>
+          {% for o in choices.employees %}<option {{ 'selected' if form.get('employees') == o }}>{{ o }}</option>{% endfor %}
+        </select>
+        <label for="other_job">האם יש לכם עיסוק נוסף חוץ מהעסק?</label>
+        <select id="other_job" name="other_job" required>
+          <option value="">בחירה</option>
+          {% for o in choices.other_job %}<option {{ 'selected' if form.get('other_job') == o }}>{{ o }}</option>{% endfor %}
         </select>
         <button type="submit">בדקו אם העסק שלי מתאים</button>
         <p class="after">ברכה תחזור אליכם תוך יום עסקים.</p>

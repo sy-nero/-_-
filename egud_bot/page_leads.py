@@ -26,12 +26,20 @@ CREATE TABLE IF NOT EXISTS page_leads (
 );
 """
 
+#: עמודות שנוספו אחרי שהטבלה כבר נוצרה (שאלות הסינון והדירוג)
+EXTRA_COLUMNS = ("field", "years", "employees", "other_job", "score", "grade")
+
 
 class PageLeadStore:
     def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
         with self._conn() as conn:
             conn.executescript(SCHEMA)
+            for col in EXTRA_COLUMNS:
+                try:
+                    conn.execute(f"ALTER TABLE page_leads ADD COLUMN {col} TEXT")
+                except Exception:  # noqa: BLE001 -- העמודה כבר קיימת
+                    pass
 
     @contextmanager
     def _conn(self):
@@ -46,10 +54,13 @@ class PageLeadStore:
         with self._conn() as conn:
             conn.execute(
                 "INSERT INTO page_leads (page, campaign_id, track_id, business, email, "
-                "name, phone, topic, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                "name, phone, topic, field, years, employees, other_job, score, grade, "
+                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (f.get("page", ""), f.get("campaign_id", ""), f.get("track_id", ""),
                  f.get("business", ""), f.get("email", ""), f.get("name", ""),
-                 f.get("phone", ""), f.get("topic", ""),
+                 f.get("phone", ""), f.get("topic", ""), f.get("field", ""),
+                 f.get("years", ""), f.get("employees", ""), f.get("other_job", ""),
+                 str(f.get("score", "")), f.get("grade", ""),
                  datetime.now(timezone.utc).isoformat()))
 
     def all(self) -> list:
