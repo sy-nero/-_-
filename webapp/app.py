@@ -99,6 +99,9 @@ ADMIN_ENDPOINTS = {"users_page", "user_create", "user_update", "user_reset_passw
                    "user_delete", "senders_page", "sender_delete", "sender_test",
                    "backup_page", "backup_download", "backup_upload"}
 
+USER_MGMT_ENDPOINTS = {"users_page", "user_create", "user_update",
+                       "user_reset_password", "user_delete"}
+
 #: עמודים שמשתמש עם סיסמה זמנית עדיין רשאי לראות
 _ALLOWED_WHILE_MUST_CHANGE = {"change_password", "logout", "static"}
 
@@ -128,6 +131,21 @@ def _auth_required() -> bool:
     return bool(config.app_password) or get_user_store().count() > 0
 
 
+def _legacy_user():
+    """
+    מצב מעבר: כל עוד אין אף משתמש במסד, מי שנכנס עם הסיסמה המשותפת הישנה
+    (APP_PASSWORD) ממשיך לעבוד בדיוק כמו קודם ולא מנותק בפריסה. ברגע שנוצר
+    המנהל הראשון המצב הזה נגמר, וכולם נכנסים עם משתמש אישי.
+    """
+    if session.get("uid") or not session.get("ok") or not config.app_password:
+        return None
+    if get_user_store().count() > 0:
+        session.clear()
+        return None
+    return {"id": 0, "email": "", "name": "סיסמה משותפת", "role": ROLE_ADMIN,
+            "must_change": False, "legacy": True}
+
+
 def _session_user():
     """
     המשתמש המחובר, או None. הבדיקה מול המסד חוזרת כל דקה בלבד, כדי לא לשלם
@@ -135,7 +153,7 @@ def _session_user():
     """
     uid = session.get("uid")
     if not uid:
-        return None
+        return _legacy_user()
     now = int(time.time())
     if now - int(session.get("checked", 0)) < SESSION_RECHECK_SECONDS:
         return {"id": uid, "email": session.get("email", ""),
@@ -182,7 +200,7 @@ def _inject_mode():
     הבלוקים שלהם מוסתרים -- הם רק מוסיפים רעש למי שממלאת את הטבלה ביד.
     המסלולים עצמם נשארים, כדי ש-APP_MODE=full יחזיר הכול בלי שינוי קוד.
     """
-    user = _session_user() if session.get("uid") else None
+    user = _session_user() if (session.get("uid") or session.get("ok")) else None
     # בלי משתמשים ובלי סיסמה (הרצה מקומית פתוחה) כולם נחשבים מנהלים
     open_mode = (not user) and not _auth_required()
     return {"full_mode": config.app_mode == "full",
@@ -211,6 +229,9 @@ def guard():
     user = _session_user()
     if not user:
         return redirect(url_for("login", next=request.path))
+    if user.get("legacy") and ep in USER_MGMT_ENDPOINTS | {"change_password"}:
+        flash("קודם יוצרים את המנהל הראשון. אחרי זה אפשר להוסיף משתמשים ולהחליף סיסמה.")
+        return redirect(url_for("setup"))
     if user["must_change"] and ep not in _ALLOWED_WHILE_MUST_CHANGE:
         flash("זו סיסמה זמנית. בחרו סיסמה משלכם כדי להמשיך.")
         return redirect(url_for("change_password"))
@@ -239,11 +260,13 @@ def login():
         if not _csrf_ok():
             error = "הטופס פג תוקף. נסו שוב."
         elif first_run:
-            # הקמה ראשונה: סיסמת ההתקנה פותחת את מסך יצירת המנהל הראשון
+            # עוד אין משתמשים: הסיסמה המשותפת הישנה ממשיכה לעבוד כמו קודם
             if secrets.compare_digest(request.form.get("password") or "",
                                       config.app_password or "\0"):
-                session["bootstrap"] = True
-                return redirect(url_for("setup"))
+                session.clear()
+                session["ok"] = True
+                session.permanent = True
+                return redirect(_safe_next(request.args.get("next")))
             error = "סיסמה שגויה"
         else:
             try:
@@ -265,7 +288,7 @@ def setup():
     """יצירת המנהל הראשון. זמין רק כשאין אף משתמש, ורק אחרי סיסמת ההתקנה."""
     if get_user_store().count() > 0:
         return redirect(url_for("login"))
-    if not session.get("bootstrap"):
+    if not _legacy_user():
         return redirect(url_for("login"))
     error = ""
     if request.method == "POST":
@@ -298,8 +321,7 @@ def logout():
 @app.route("/account/password", methods=["GET", "POST"])
 def change_password():
     user = _session_user()
-    if not user:
-        flash("החלפת סיסמה זמינה למשתמש מחובר. הסיסמה המשותפת הישנה לא נשמרת במסד.")
+    if not user or user.get("legacy"):
         return redirect(url_for("login"))
     error = ""
     if request.method == "POST":

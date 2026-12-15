@@ -5,7 +5,7 @@
   <div class="card">
     <h2>כניסה ללוח הקמפיינים</h2>
     {% if first_run %}
-    <p class="sub">עוד לא נוצרו משתמשים. הכניסו את <b>סיסמת ההתקנה</b> (המשתנה <code>APP_PASSWORD</code>) כדי ליצור את המנהל הראשון.</p>
+    <p class="sub">הכניסה עדיין בסיסמה המשותפת. אחרי הכניסה אפשר ליצור את המנהל הראשון, ומשם כל משתמש נכנס עם סיסמה משלו.</p>
     {% else %}
     <p class="sub">האזור הזה מכיל לידים ושולח מיילים, ולכן הכניסה אליו אישית. אין הרשמה עצמית: מנהל יוצר לכם משתמש.</p>
     {% endif %}
@@ -18,7 +18,7 @@
                style="width:100%; padding:9px 11px; border:1px solid var(--line-strong);
                       border-radius:8px; font-family:inherit; font-size:14px;"></label>
       {% endif %}
-      <label class="field" style="margin-top:12px;"><span>{{ 'סיסמת התקנה' if first_run else 'סיסמה' }}</span>
+      <label class="field" style="margin-top:12px;"><span>{{ 'סיסמה' if first_run else 'סיסמה' }}</span>
         <input type="password" name="password" {% if first_run %}autofocus{% endif %} required
                autocomplete="{{ 'off' if first_run else 'current-password' }}"
                style="width:100%; padding:9px 11px; border:1px solid var(--line-strong);
