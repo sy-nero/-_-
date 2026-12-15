@@ -329,26 +329,38 @@
       <a href="{{ url_for('page_leads_page') }}" class="{{ 'on' if ep == 'page_leads_page' }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h16v12H5.2L4 17.2z"/><path d="M8 9h8M8 12h5"/></svg>
         <span>פניות מהעמוד</span></a>
+      {% if is_admin %}
       <a href="{{ url_for('senders_page') }}" data-tour="senders" class="{{ 'on' if ep == 'senders_page' }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
         <span>תיבות שליחה</span></a>
+      {% endif %}
       <a href="{{ url_for('connect_page') }}" data-tour="connect" class="{{ 'on' if ep == 'connect_page' }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
         <span>חיבור לחיפוש</span></a>
       <a href="{{ url_for('guide_page') }}" data-tour="guide" class="{{ 'on' if ep == 'guide_page' }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 19V5M19 19v2H6"/></svg>
         <span>מדריך</span></a>
+      {% if is_admin %}
+      <a href="{{ url_for('users_page') }}" class="{{ 'on' if ep == 'users_page' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/></svg>
+        <span>משתמשים</span></a>
       <a href="{{ url_for('backup_page') }}" class="{{ 'on' if ep == 'backup_page' }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         <span>גיבוי</span></a>
-      {% if session.get('ok') %}
+      {% endif %}
+      {% if current_user %}
+      <a href="{{ url_for('change_password') }}" class="{{ 'on' if ep == 'change_password' }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        <span>החלפת סיסמה</span></a>
+      {% endif %}
+      {% if current_user %}
       <a href="{{ url_for('logout') }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 17l5-5-5-5M20 12H9M12 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/></svg>
         <span>יציאה</span></a>
       {% endif %}
     </nav>
     {% endif %}
-    <div class="foot">{% if app_version %}גרסה {{ app_version }}{% endif %}</div>
+    <div class="foot">{% if current_user %}{{ current_user['name'] or current_user['email'] }}<br>{% endif %}{% if app_version %}גרסה {{ app_version }}{% endif %}</div>
   </aside>
   <main>
     {% with msgs = get_flashed_messages() %}

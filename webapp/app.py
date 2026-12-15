@@ -20,9 +20,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import io
+import secrets
+import time
 import zipfile
 from functools import wraps
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from flask import (Flask, request, render_template, redirect, jsonify,  # noqa: E402
                    url_for, Response, flash, session, send_file)
@@ -40,6 +42,8 @@ from egud_bot import importer  # noqa: E402
 from egud_bot.clients import ClientStore, TX_KINDS  # noqa: E402
 from egud_bot.page_leads import PageLeadStore
 from egud_bot import lead_score  # noqa: E402
+from egud_bot.users import (UserStore, UserError, ROLES, ROLE_ADMIN,  # noqa: E402
+                            ROLE_USER, generate_temp_password)
 
 app = Flask(__name__)
 app.secret_key = config.flask_secret_key
@@ -77,13 +81,98 @@ def internal_error(exc):
                            error=f"{type(original).__name__}: {original}"), 500
 
 
-# ---------------------------- הגנה בסיסמה ----------------------------
+# ---------------------------- משתמשים והתחברות ----------------------------
 # האפליקציה מציגה לידים ושולחת מיילים בשם החברה, ולכן היא לא נשארת פתוחה
 # לכל מי שמגיע לכתובת. הפיקסל ובדיקת הבריאות נשארים ציבוריים בכוונה:
 # הפיקסל נטען מתוכנת המייל של הנמען, שאין לה סשן.
+#
+# כל משתמש נכנס עם אימייל וסיסמה משלו (egud_bot/users.py). אין הרשמה עצמית:
+# מנהל יוצר משתמשים במסך "משתמשים". APP_PASSWORD משמש רק להקמת המנהל הראשון,
+# כשעוד אין אף משתמש במסד.
 PUBLIC_ENDPOINTS = {"pixel", "click", "click_ping", "health", "login", "static",
                     "api_campaigns", "api_import",   # ה-API בודק מפתח בעצמו
-                    "xray_page"}                     # עמוד נחיתה ציבורי לנמענים
+                    "xray_page",                     # עמוד נחיתה ציבורי לנמענים
+                    "setup"}                         # בודק בעצמו שזו ההקמה הראשונה
+
+#: עמודים שרק מנהל רואה: ניהול משתמשים, תיבות שליחה (הסיסמאות שלהן), גיבוי
+ADMIN_ENDPOINTS = {"users_page", "user_create", "user_update", "user_reset_password",
+                   "user_delete", "senders_page", "sender_delete", "sender_test",
+                   "backup_page", "backup_download", "backup_upload"}
+
+#: עמודים שמשתמש עם סיסמה זמנית עדיין רשאי לראות
+_ALLOWED_WHILE_MUST_CHANGE = {"change_password", "logout", "static"}
+
+#: כל כמה שניות בודקים מול המסד שהמשתמש עדיין פעיל והסיסמה לא הוחלפה
+SESSION_RECHECK_SECONDS = 60
+
+if config.flask_secret_key == "change-me":
+    # עם מפתח ברירת המחדל כל אחד יכול לזייף עוגיית כניסה ולהיכנס כמנהל
+    logger.warning("FLASK_SECRET_KEY לא הוגדר: חובה להגדיר מפתח אקראי ארוך בפריסה.")
+
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+if os.getenv("VERCEL") or os.getenv("SESSION_COOKIE_SECURE") == "1":
+    app.config["SESSION_COOKIE_SECURE"] = True
+
+_user_store = None
+
+
+def get_user_store() -> UserStore:
+    global _user_store
+    if _user_store is None:
+        _user_store = UserStore()
+    return _user_store
+
+
+def _auth_required() -> bool:
+    """אם יש סיסמת התקנה או לפחות משתמש אחד -- האפליקציה מוגנת."""
+    return bool(config.app_password) or get_user_store().count() > 0
+
+
+def _session_user():
+    """
+    המשתמש המחובר, או None. הבדיקה מול המסד חוזרת כל דקה בלבד, כדי לא לשלם
+    קריאת רשת ל-D1 בכל בקשה; השבתת משתמש או החלפת סיסמה נכנסות לתוקף תוך דקה.
+    """
+    uid = session.get("uid")
+    if not uid:
+        return None
+    now = int(time.time())
+    if now - int(session.get("checked", 0)) < SESSION_RECHECK_SECONDS:
+        return {"id": uid, "email": session.get("email", ""),
+                "name": session.get("name", ""), "role": session.get("role", ROLE_USER),
+                "must_change": bool(session.get("must_change"))}
+    row = get_user_store().get(uid)
+    if (not row or not row["active"]
+            or session.get("pv") != row["password_hash"][-16:]):
+        session.clear()
+        return None
+    _store_in_session(row)
+    return {"id": row["id"], "email": row["email"], "name": row["name"] or "",
+            "role": row["role"], "must_change": bool(row["must_change_password"])}
+
+
+def _store_in_session(row) -> None:
+    session["uid"] = row["id"]
+    session["ok"] = True          # ישן: חלקים בתבניות עדיין בודקים אותו
+    session["email"] = row["email"]
+    session["name"] = row["name"] or ""
+    session["role"] = row["role"]
+    session["must_change"] = bool(row["must_change_password"])
+    session["pv"] = row["password_hash"][-16:]
+    session["checked"] = int(time.time())
+    session.permanent = True
+
+
+def _csrf_token() -> str:
+    if "csrf" not in session:
+        session["csrf"] = secrets.token_urlsafe(24)
+    return session["csrf"]
+
+
+def _csrf_ok() -> bool:
+    sent = request.form.get("csrf") or ""
+    mine = session.get("csrf") or ""
+    return bool(mine) and secrets.compare_digest(sent, mine)
 
 
 @app.context_processor
@@ -93,14 +182,20 @@ def _inject_mode():
     הבלוקים שלהם מוסתרים -- הם רק מוסיפים רעש למי שממלאת את הטבלה ביד.
     המסלולים עצמם נשארים, כדי ש-APP_MODE=full יחזיר הכול בלי שינוי קוד.
     """
+    user = _session_user() if session.get("uid") else None
+    # בלי משתמשים ובלי סיסמה (הרצה מקומית פתוחה) כולם נחשבים מנהלים
+    open_mode = (not user) and not _auth_required()
     return {"full_mode": config.app_mode == "full",
-            "auth_ok": (not config.app_password) or bool(session.get("ok"))}
+            "auth_ok": bool(user) or open_mode,
+            "current_user": user,
+            "is_admin": open_mode or bool(user and user["role"] == ROLE_ADMIN),
+            "csrf_token": _csrf_token}
 
 
 def login_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if not config.app_password or session.get("ok"):
+        if not _auth_required() or _session_user():
             return view(*args, **kwargs)
         return redirect(url_for("login", next=request.path))
     return wrapped
@@ -108,31 +203,210 @@ def login_required(view):
 
 @app.before_request
 def guard():
-    if request.endpoint in PUBLIC_ENDPOINTS or not config.app_password:
+    ep = request.endpoint
+    if ep in PUBLIC_ENDPOINTS:
         return None
-    if not session.get("ok"):
+    if not _auth_required():
+        return None
+    user = _session_user()
+    if not user:
         return redirect(url_for("login", next=request.path))
+    if user["must_change"] and ep not in _ALLOWED_WHILE_MUST_CHANGE:
+        flash("זו סיסמה זמנית. בחרו סיסמה משלכם כדי להמשיך.")
+        return redirect(url_for("change_password"))
+    if ep in ADMIN_ENDPOINTS and user["role"] != ROLE_ADMIN:
+        flash("העמוד הזה זמין למנהלים בלבד.")
+        return redirect(url_for("board"))
     return None
+
+
+def _safe_next(target: str) -> str:
+    """מונע הפניה לאתר חיצוני דרך הפרמטר next."""
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+    return url_for("board")
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    if not config.app_password:
+    if not _auth_required():
         return redirect(url_for("board"))
+    if _session_user():
+        return redirect(url_for("board"))
+    first_run = get_user_store().count() == 0
     error = ""
     if request.method == "POST":
-        if (request.form.get("password") or "") == config.app_password:
-            session["ok"] = True
-            session.permanent = True
-            return redirect(request.args.get("next") or url_for("board"))
-        error = "סיסמה שגויה"
-    return render_template("login.html", error=error)
+        if not _csrf_ok():
+            error = "הטופס פג תוקף. נסו שוב."
+        elif first_run:
+            # הקמה ראשונה: סיסמת ההתקנה פותחת את מסך יצירת המנהל הראשון
+            if secrets.compare_digest(request.form.get("password") or "",
+                                      config.app_password or "\0"):
+                session["bootstrap"] = True
+                return redirect(url_for("setup"))
+            error = "סיסמה שגויה"
+        else:
+            try:
+                row = get_user_store().authenticate(request.form.get("email"),
+                                                    request.form.get("password"))
+            except UserError as exc:
+                error = str(exc)
+            else:
+                session.clear()
+                _store_in_session(row)
+                if row["must_change_password"]:
+                    return redirect(url_for("change_password"))
+                return redirect(_safe_next(request.args.get("next")))
+    return render_template("login.html", error=error, first_run=first_run)
+
+
+@app.route("/setup", methods=["GET", "POST"])
+def setup():
+    """יצירת המנהל הראשון. זמין רק כשאין אף משתמש, ורק אחרי סיסמת ההתקנה."""
+    if get_user_store().count() > 0:
+        return redirect(url_for("login"))
+    if not session.get("bootstrap"):
+        return redirect(url_for("login"))
+    error = ""
+    if request.method == "POST":
+        pw = request.form.get("password") or ""
+        if not _csrf_ok():
+            error = "הטופס פג תוקף. נסו שוב."
+        elif pw != (request.form.get("password2") or ""):
+            error = "שתי הסיסמאות לא זהות."
+        else:
+            try:
+                uid = get_user_store().create(request.form.get("email"),
+                                              request.form.get("name"), pw,
+                                              role=ROLE_ADMIN, must_change=False)
+            except UserError as exc:
+                error = str(exc)
+            else:
+                session.clear()
+                _store_in_session(get_user_store().get(uid))
+                flash("המנהל הראשון נוצר. מכאן מוסיפים משתמשים במסך \"משתמשים\".")
+                return redirect(url_for("users_page"))
+    return render_template("setup.html", error=error)
 
 
 @app.route("/logout")
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+@app.route("/account/password", methods=["GET", "POST"])
+def change_password():
+    user = _session_user()
+    if not user:
+        flash("החלפת סיסמה זמינה למשתמש מחובר. הסיסמה המשותפת הישנה לא נשמרת במסד.")
+        return redirect(url_for("login"))
+    error = ""
+    if request.method == "POST":
+        new = request.form.get("new_password") or ""
+        if not _csrf_ok():
+            error = "הטופס פג תוקף. נסו שוב."
+        elif new != (request.form.get("new_password2") or ""):
+            error = "שתי הסיסמאות החדשות לא זהות."
+        else:
+            try:
+                get_user_store().change_own_password(
+                    user["id"], request.form.get("current_password"), new)
+            except UserError as exc:
+                error = str(exc)
+            else:
+                _store_in_session(get_user_store().get(user["id"]))
+                flash("הסיסמה הוחלפה.")
+                return redirect(url_for("board"))
+    return render_template("account_password.html", error=error,
+                           forced=user["must_change"])
+
+
+def _admin_post_guard():
+    """בדיקות משותפות לפעולות ניהול משתמשים. מחזיר תשובה אם צריך לעצור."""
+    if not _csrf_ok():
+        flash("הטופס פג תוקף. נסו שוב.")
+        return redirect(url_for("users_page"))
+    return None
+
+
+@app.route("/admin/users")
+def users_page():
+    return render_template("users.html", users=get_user_store().all(),
+                           roles=ROLES, me=_session_user())
+
+
+@app.route("/admin/users/new", methods=["POST"])
+def user_create():
+    stop = _admin_post_guard()
+    if stop:
+        return stop
+    temp = (request.form.get("password") or "").strip() or generate_temp_password()
+    try:
+        get_user_store().create(request.form.get("email"), request.form.get("name"),
+                                temp, role=request.form.get("role") or ROLE_USER,
+                                must_change=True)
+    except UserError as exc:
+        flash(str(exc))
+    else:
+        flash(f"המשתמש נוצר. סיסמה זמנית (מוצגת פעם אחת, מוסרים אותה למשתמש): {temp}")
+    return redirect(url_for("users_page"))
+
+
+@app.route("/admin/users/<int:user_id>/update", methods=["POST"])
+def user_update(user_id):
+    stop = _admin_post_guard()
+    if stop:
+        return stop
+    me = _session_user()
+    role = request.form.get("role")
+    active = request.form.get("active")
+    if me and me["id"] == user_id and (active == "0" or (role and role != ROLE_ADMIN)):
+        flash("אי אפשר להשבית או להוריד תפקיד לעצמך. בקשו ממנהל אחר.")
+        return redirect(url_for("users_page"))
+    try:
+        get_user_store().update(user_id,
+                                name=request.form.get("name"),
+                                role=role if role else None,
+                                active=None if active is None else active == "1")
+    except UserError as exc:
+        flash(str(exc))
+    else:
+        flash("נשמר.")
+    return redirect(url_for("users_page"))
+
+
+@app.route("/admin/users/<int:user_id>/reset", methods=["POST"])
+def user_reset_password(user_id):
+    stop = _admin_post_guard()
+    if stop:
+        return stop
+    target = get_user_store().get(user_id)
+    if not target:
+        flash("המשתמש לא נמצא.")
+        return redirect(url_for("users_page"))
+    temp = generate_temp_password()
+    get_user_store().set_password(user_id, temp, must_change=True)
+    flash(f"סיסמה זמנית חדשה ל-{target['email']} (מוצגת פעם אחת): {temp}")
+    return redirect(url_for("users_page"))
+
+
+@app.route("/admin/users/<int:user_id>/delete", methods=["POST"])
+def user_delete(user_id):
+    stop = _admin_post_guard()
+    if stop:
+        return stop
+    me = _session_user()
+    if me and me["id"] == user_id:
+        flash("אי אפשר למחוק את המשתמש שאתם מחוברים אליו.")
+        return redirect(url_for("users_page"))
+    try:
+        get_user_store().delete(user_id)
+    except UserError as exc:
+        flash(str(exc))
+    else:
+        flash("המשתמש נמחק.")
+    return redirect(url_for("users_page"))
 
 
 # מיפוי שם הקמפיין ב-DB הלידים -> נתיב הקובץ
