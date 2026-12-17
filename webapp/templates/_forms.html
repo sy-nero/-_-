@@ -1,0 +1,129 @@
+{# רכיבי טפסים משותפים: שדה עם שגיאה ליד השדה עצמו, רשימת דרישות חיה לסיסמה,
+   ובדיקה בדפדפן. השרת בודק הכול שוב, והשגיאות שלו מוצגות באותו מקום. #}
+
+{% macro errlist(msg) -%}
+  {%- if msg is string -%}{{ msg }}
+  {%- elif msg -%}<ul>{% for m in msg %}<li>{{ m }}</li>{% endfor %}</ul>{%- endif -%}
+{%- endmacro %}
+
+{# v = כללי בדיקה מופרדים ברווח: required email password match:<id> #}
+{% macro field(name, label, errors, type='text', value='', v='required', autocomplete=None,
+               dir=None, autofocus=False, placeholder='', hint='') -%}
+<label class="field">
+  <span>{{ label }}</span>
+  <input class="inp {{ 'invalid' if errors.get(name) }}" id="f_{{ name }}" name="{{ name }}"
+         type="{{ type }}" data-v="{{ v }}"
+         {% if type != 'password' %}value="{{ value }}"{% endif %}
+         {% if autocomplete %}autocomplete="{{ autocomplete }}"{% endif %}
+         {% if dir %}dir="{{ dir }}"{% endif %}
+         {% if autofocus %}autofocus{% endif %}
+         {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
+         aria-invalid="{{ 'true' if errors.get(name) else 'false' }}"
+         aria-describedby="e_{{ name }}">
+  {% if hint %}<small class="hint">{{ hint }}</small>{% endif %}
+  <div class="field-error" id="e_{{ name }}" role="alert" {% if not errors.get(name) %}hidden{% endif %}>{{ errlist(errors.get(name)) }}</div>
+</label>
+{%- endmacro %}
+
+{# רשימת הדרישות לסיסמה; מתעדכנת תוך כדי הקלדה #}
+{% macro password_rules(target, confirm=None) -%}
+<ul class="rules" data-pw-rules="{{ target }}" {% if confirm %}data-confirm="{{ confirm }}"{% endif %}>
+  <li data-rule="len">לפחות 10 תווים</li>
+  <li data-rule="letter">לפחות אות אחת</li>
+  <li data-rule="other">לפחות ספרה או סימן אחד</li>
+  <li data-rule="ws">בלי רווח בתחילת הסיסמה או בסופה</li>
+  {% if confirm %}<li data-rule="match">שתי הסיסמאות זהות</li>{% endif %}
+</ul>
+{%- endmacro %}
+
+{% macro validation_script() -%}
+<script>
+(function () {
+  var MIN = 10;
+  var checks = {
+    len:    function (p) { return p.length >= MIN; },
+    letter: function (p) { return /\p{L}/u.test(p); },
+    other:  function (p) { return /[^\p{L}]/u.test(p); },
+    ws:     function (p) { return p === p.trim(); }
+  };
+  var labels = {
+    len: 'לפחות ' + MIN + ' תווים', letter: 'לפחות אות אחת',
+    other: 'לפחות ספרה או סימן אחד', ws: 'בלי רווח בתחילת הסיסמה או בסופה'
+  };
+  function $(id) { return document.getElementById(id); }
+  function showError(input, msg) {
+    var box = $('e_' + input.name);
+    if (!box) return;
+    if (msg) {
+      box.textContent = msg; box.hidden = false;
+      input.classList.add('invalid'); input.setAttribute('aria-invalid', 'true');
+    } else {
+      box.hidden = true; box.textContent = '';
+      input.classList.remove('invalid'); input.setAttribute('aria-invalid', 'false');
+    }
+  }
+  function problem(input) {
+    var rules = (input.dataset.v || '').split(/\s+/).filter(Boolean), val = input.value;
+    for (var i = 0; i < rules.length; i++) {
+      var r = rules[i];
+      if (r === 'required' && !val.trim()) return 'שדה חובה';
+      if (!val) continue;
+      if (r === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(val.trim()))
+        return 'כתובת האימייל לא תקינה (למשל name@company.com)';
+      if (r === 'password') {
+        var bad = Object.keys(checks).filter(function (k) { return !checks[k](val); });
+        if (bad.length) return 'הסיסמה צריכה: ' + bad.map(function (k) { return labels[k]; }).join('; ');
+      }
+      if (r.indexOf('match:') === 0) {
+        var other = $(r.slice(6));
+        if (other && other.value !== val) return 'שתי הסיסמאות לא זהות';
+      }
+    }
+    return '';
+  }
+  // רשימת הדרישות החיה
+  document.querySelectorAll('[data-pw-rules]').forEach(function (ul) {
+    var input = $(ul.dataset.pwRules), confirm = ul.dataset.confirm && $(ul.dataset.confirm);
+    function update() {
+      ul.querySelectorAll('li').forEach(function (li) {
+        var r = li.dataset.rule, ok;
+        if (r === 'match') ok = !!confirm.value && confirm.value === input.value;
+        else ok = input.value !== '' && checks[r](input.value);
+        li.classList.toggle('ok', ok);
+      });
+    }
+    input.addEventListener('input', update);
+    if (confirm) confirm.addEventListener('input', update);
+    update();
+  });
+  // בדיקה בעזיבת שדה ובשליחה
+  document.querySelectorAll('form[data-validate]').forEach(function (form) {
+    var inputs = Array.prototype.slice.call(form.querySelectorAll('input[data-v]'));
+    // לחיצה על הכפתור מוציאה פוקוס מהשדה, והשגיאה שמופיעה מזיזה את הכפתור
+    // באמצע הלחיצה, כך שהיא "נופלת" ליד. לכן בזמן לחיצה לא בודקים בעזיבת שדה:
+    // הבדיקה של השליחה עצמה מציגה את כל השגיאות.
+    var pressing = false;
+    function press() { pressing = true; setTimeout(function () { pressing = false; }, 700); }
+    form.addEventListener('mousedown', function (e) { if (e.target.closest('button')) press(); });
+    form.addEventListener('touchstart', function (e) { if (e.target.closest('button')) press(); }, { passive: true });
+    inputs.forEach(function (input) {
+      var touched = false;
+      input.addEventListener('blur', function () {
+        if (pressing) return;
+        touched = true; showError(input, problem(input));
+      });
+      input.addEventListener('input', function () { if (touched) showError(input, problem(input)); });
+    });
+    form.addEventListener('submit', function (e) {
+      var first = null;
+      inputs.forEach(function (input) {
+        var msg = problem(input);
+        showError(input, msg);
+        if (msg && !first) first = input;
+      });
+      if (first) { e.preventDefault(); first.focus(); }
+    });
+  });
+})();
+</script>
+{%- endmacro %}

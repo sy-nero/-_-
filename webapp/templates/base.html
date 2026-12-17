@@ -163,6 +163,18 @@
   table.sheet.edit textarea:focus { height:auto; min-height:60px; }
 
   /* ---------- טפסים ---------- */
+  /* ---------- שגיאות ליד השדה ---------- */
+  .inp { width:100%; }
+  input.invalid, input.invalid:focus { border-color:var(--bad) !important;
+         box-shadow:0 0 0 3px var(--bad-soft) !important; }
+  .field-error { color:var(--bad); font-size:12.5px; margin-top:5px; line-height:1.5; }
+  .field-error ul { margin:2px 0 0; padding-inline-start:18px; }
+  .hint { display:block; color:var(--muted); font-size:12px; margin-top:4px; }
+  ul.rules { list-style:none; margin:10px 0 0; padding:0; font-size:12.5px; color:var(--muted); }
+  ul.rules li { padding:1px 0; }
+  ul.rules li::before { content:'○'; display:inline-block; width:16px; }
+  ul.rules li.ok { color:var(--good); }
+  ul.rules li.ok::before { content:'✓'; font-weight:700; }
   label.field { display:block; }
   label.field > span { display:block; font-size:12.5px; color:var(--ink-2);
                        margin-bottom:5px; font-weight:600; }

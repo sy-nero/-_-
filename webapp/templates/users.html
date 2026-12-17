@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_forms.html" import field, password_rules, validation_script %}
 {% block title %}משתמשים{% endblock %}
 {% block body %}
 <div class="page-head">
@@ -59,18 +60,25 @@
 
 <div class="card">
   <h2>הוספת משתמש</h2>
-  <form method="post" action="{{ url_for('user_create') }}">
+  {% if errors.get('_form') %}<div class="warn" style="margin-bottom:16px;">{{ errors['_form'] }}</div>{% endif %}
+  <form method="post" action="{{ url_for('user_create') }}" data-validate novalidate>
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px;">
-      <label>שם<br><input type="text" name="name" required></label>
-      <label>אימייל<br><input type="email" name="email" required dir="ltr"></label>
-      <label>תפקיד<br>
-        <select name="role">{% for key, label in roles.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
-      <label>סיסמה זמנית (אפשר להשאיר ריק ליצירה אוטומטית)<br>
-        <input type="text" name="password" dir="ltr" autocomplete="off" placeholder="נוצרת אוטומטית"></label>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; align-items:start;">
+      {{ field('name', 'שם', errors, value=form.get('name', ''), v='required') }}
+      {{ field('email', 'אימייל', errors, type='email', value=form.get('email', ''),
+               v='required email', dir='ltr', autocomplete='off') }}
+      <label class="field"><span>תפקיד</span>
+        <select name="role" class="inp">{% for key, label in roles.items() %}<option value="{{ key }}" {{ 'selected' if form.get('role', 'user') == key }}>{{ label }}</option>{% endfor %}</select></label>
+      <div>
+        {{ field('password', 'סיסמה זמנית (אפשר להשאיר ריק ליצירה אוטומטית)', errors,
+                 type='text', value=form.get('password', ''), v='password', dir='ltr',
+                 autocomplete='off', placeholder='נוצרת אוטומטית') }}
+        {{ password_rules('f_password') }}
+      </div>
     </div>
     <p class="sub" style="margin-top:10px;">המשתמש יתבקש להחליף את הסיסמה בכניסה הראשונה.</p>
     <div style="margin-top:12px;"><button type="submit">יצירת משתמש</button></div>
   </form>
 </div>
 {% endblock %}
+{% block scripts %}{{ validation_script() }}{% endblock %}

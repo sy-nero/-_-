@@ -56,7 +56,14 @@ _DUMMY_HASH = generate_password_hash("not-a-real-password")
 
 
 class UserError(ValueError):
-    """שגיאה שמוצגת למשתמש כמו שהיא (בעברית)."""
+    """
+    שגיאה שמוצגת למשתמש כמו שהיא (בעברית). field אומר באיזה שדה בטופס היא
+    תלויה, כדי להציג אותה ליד השדה עצמו ולא רק בראש העמוד.
+    """
+
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field
 
 
 def _now_dt() -> datetime:
@@ -71,13 +78,37 @@ def normalize_email(email: str) -> str:
     return (email or "").strip().lower()
 
 
-def validate_password(password: str) -> None:
-    if len(password or "") < MIN_PASSWORD_LEN:
-        raise UserError(f"הסיסמה צריכה להכיל לפחות {MIN_PASSWORD_LEN} תווים.")
-    if (password or "").strip() != password:
-        raise UserError("הסיסמה לא יכולה להתחיל או להסתיים ברווח.")
-    if password.isdigit() or password.isalpha():
-        raise UserError("הסיסמה צריכה לשלב לפחות אותיות וגם ספרות או סימנים.")
+def password_problems(password: str) -> list[str]:
+    """
+    כל הדרישות שהסיסמה לא עומדת בהן, בעברית, כדי שהמשתמש יראה מה לתקן.
+    רשימה ריקה = הסיסמה תקינה. אותן דרישות מופיעות גם בבדיקה החיה בדפדפן.
+    """
+    p = password or ""
+    out = []
+    if len(p) < MIN_PASSWORD_LEN:
+        out.append(f"לפחות {MIN_PASSWORD_LEN} תווים (כרגע {len(p)})")
+    if p != p.strip():
+        out.append("בלי רווח בתחילת הסיסמה או בסופה")
+    if not any(ch.isalpha() for ch in p):
+        out.append("לפחות אות אחת")
+    if not any(not ch.isalpha() for ch in p):
+        out.append("לפחות ספרה או סימן אחד")
+    return out
+
+
+def validate_password(password: str, field: str | None = "password") -> None:
+    problems = password_problems(password)
+    if problems:
+        raise UserError("הסיסמה צריכה: " + "; ".join(problems) + ".", field=field)
+
+
+def email_problem(email: str) -> str | None:
+    email = normalize_email(email)
+    if not email:
+        return "יש להקליד כתובת אימייל"
+    if not _EMAIL_RE.match(email):
+        return "כתובת האימייל לא תקינה (למשל name@company.com)"
+    return None
 
 
 def generate_temp_password() -> str:
@@ -137,13 +168,14 @@ class UserStore:
     def create(self, email: str, name: str, password: str, role: str = ROLE_USER,
                must_change: bool = True) -> int:
         email = normalize_email(email)
-        if not _EMAIL_RE.match(email):
-            raise UserError("כתובת האימייל לא תקינה.")
+        problem = email_problem(email)
+        if problem:
+            raise UserError(problem, field="email")
         if role not in ROLES:
-            raise UserError("תפקיד לא מוכר.")
+            raise UserError("תפקיד לא מוכר.", field="role")
         validate_password(password)
         if self.get_by_email(email):
-            raise UserError("כבר קיים משתמש עם האימייל הזה.")
+            raise UserError("כבר קיים משתמש עם האימייל הזה.", field="email")
         with self._conn() as conn:
             cur = conn.execute(
                 "INSERT INTO users (email, name, password_hash, role, active, "
@@ -152,8 +184,9 @@ class UserStore:
                  method="pbkdf2:sha256"), role, 1 if must_change else 0, _now()))
             return cur.lastrowid
 
-    def set_password(self, user_id: int, password: str, must_change: bool = False) -> None:
-        validate_password(password)
+    def set_password(self, user_id: int, password: str, must_change: bool = False,
+                     field: str | None = "password") -> None:
+        validate_password(password, field=field)
         with self._conn() as conn:
             conn.execute(
                 "UPDATE users SET password_hash=?, must_change_password=?, "
@@ -161,13 +194,22 @@ class UserStore:
                 (generate_password_hash(password, method="pbkdf2:sha256"),
                  1 if must_change else 0, int(user_id)))
 
-    def change_own_password(self, user_id: int, current: str, new: str) -> None:
+    def change_own_password(self, user_id: int, current, new: str) -> None:
+        """
+        current=None מדלג על בדיקת הסיסמה הנוכחית. זה נעשה רק בהחלפה הכפויה
+        של סיסמה זמנית: המשתמש הזין אותה לפני רגע כדי להיכנס, ושדה נוסף רק
+        גרם לדפדפנים למלא אוטומטית סיסמה שמורה אחרת ולחסום אותו.
+        """
         row = self.get(user_id)
-        if not row or not check_password_hash(row["password_hash"], current or ""):
-            raise UserError("הסיסמה הנוכחית שגויה.")
+        if not row:
+            raise UserError("המשתמש לא נמצא.")
+        if current is not None and not check_password_hash(row["password_hash"], current):
+            raise UserError("הסיסמה הנוכחית שגויה. אם הדפדפן מילא אותה אוטומטית, "
+                            "מחקו והקלידו אותה מחדש.", field="current_password")
         if check_password_hash(row["password_hash"], new or ""):
-            raise UserError("הסיסמה החדשה זהה לנוכחית.")
-        self.set_password(user_id, new, must_change=False)
+            raise UserError("הסיסמה החדשה חייבת להיות שונה מהנוכחית.",
+                            field="new_password")
+        self.set_password(user_id, new, must_change=False, field="new_password")
 
     def update(self, user_id: int, name=None, role=None, active=None) -> None:
         """

@@ -43,7 +43,8 @@ from egud_bot.clients import ClientStore, TX_KINDS  # noqa: E402
 from egud_bot.page_leads import PageLeadStore
 from egud_bot import lead_score  # noqa: E402
 from egud_bot.users import (UserStore, UserError, ROLES, ROLE_ADMIN,  # noqa: E402
-                            ROLE_USER, generate_temp_password)
+                            ROLE_USER, generate_temp_password, password_problems,
+                            email_problem)
 
 app = Flask(__name__)
 app.secret_key = config.flask_secret_key
@@ -285,31 +286,40 @@ def login():
 
 @app.route("/setup", methods=["GET", "POST"])
 def setup():
-    """יצירת המנהל הראשון. זמין רק כשאין אף משתמש, ורק אחרי סיסמת ההתקנה."""
+    """יצירת המנהל הראשון. זמין רק כשאין אף משתמש, ורק מכניסה עם הסיסמה המשותפת."""
     if get_user_store().count() > 0:
         return redirect(url_for("login"))
     if not _legacy_user():
         return redirect(url_for("login"))
-    error = ""
+    errors, form = {}, {}
     if request.method == "POST":
-        pw = request.form.get("password") or ""
+        form = request.form
+        pw = form.get("password") or ""
         if not _csrf_ok():
-            error = "הטופס פג תוקף. נסו שוב."
-        elif pw != (request.form.get("password2") or ""):
-            error = "שתי הסיסמאות לא זהות."
+            errors["_form"] = "הטופס פג תוקף. נסו שוב."
         else:
+            if not (form.get("name") or "").strip():
+                errors["name"] = "שדה חובה"
+            problem = email_problem(form.get("email"))
+            if problem:
+                errors["email"] = problem
+            problems = password_problems(pw)
+            if problems:
+                errors["password"] = "הסיסמה צריכה: " + "; ".join(problems)
+            elif pw != (form.get("password2") or ""):
+                errors["password2"] = "שתי הסיסמאות לא זהות"
+        if not errors:
             try:
-                uid = get_user_store().create(request.form.get("email"),
-                                              request.form.get("name"), pw,
+                uid = get_user_store().create(form.get("email"), form.get("name"), pw,
                                               role=ROLE_ADMIN, must_change=False)
             except UserError as exc:
-                error = str(exc)
+                errors[exc.field or "_form"] = str(exc)
             else:
                 session.clear()
                 _store_in_session(get_user_store().get(uid))
                 flash("המנהל הראשון נוצר. מכאן מוסיפים משתמשים במסך \"משתמשים\".")
                 return redirect(url_for("users_page"))
-    return render_template("setup.html", error=error)
+    return render_template("setup.html", errors=errors, form=form), (400 if errors else 200)
 
 
 @app.route("/logout")
@@ -323,25 +333,37 @@ def change_password():
     user = _session_user()
     if not user or user.get("legacy"):
         return redirect(url_for("login"))
-    error = ""
+    # "החלפה כפויה" נקבעת לפי המסד ולא לפי העוגייה. בה לא מבקשים שוב את
+    # הסיסמה הזמנית: המשתמש הקליד אותה לפני רגע כדי להיכנס, ושדה נוסף גרם
+    # לדפדפנים למלא אוטומטית סיסמה שמורה אחרת ולחסום אותו.
+    row = get_user_store().get(user["id"])
+    forced = bool(row and row["must_change_password"])
+    errors = {}
     if request.method == "POST":
+        current = request.form.get("current_password") or ""
         new = request.form.get("new_password") or ""
         if not _csrf_ok():
-            error = "הטופס פג תוקף. נסו שוב."
-        elif new != (request.form.get("new_password2") or ""):
-            error = "שתי הסיסמאות החדשות לא זהות."
+            errors["_form"] = "הטופס פג תוקף. נסו שוב."
         else:
+            if not forced and not current:
+                errors["current_password"] = "יש להקליד את הסיסמה הנוכחית"
+            problems = password_problems(new)
+            if problems:
+                errors["new_password"] = "הסיסמה צריכה: " + "; ".join(problems)
+            elif new != (request.form.get("new_password2") or ""):
+                errors["new_password2"] = "שתי הסיסמאות לא זהות"
+        if not errors:
             try:
                 get_user_store().change_own_password(
-                    user["id"], request.form.get("current_password"), new)
+                    user["id"], None if forced else current, new)
             except UserError as exc:
-                error = str(exc)
+                errors[exc.field or "_form"] = str(exc)
             else:
                 _store_in_session(get_user_store().get(user["id"]))
                 flash("הסיסמה הוחלפה.")
                 return redirect(url_for("board"))
-    return render_template("account_password.html", error=error,
-                           forced=user["must_change"])
+    return render_template("account_password.html", errors=errors,
+                           forced=forced), (400 if errors else 200)
 
 
 def _admin_post_guard():
@@ -354,24 +376,39 @@ def _admin_post_guard():
 
 @app.route("/admin/users")
 def users_page():
-    return render_template("users.html", users=get_user_store().all(),
-                           roles=ROLES, me=_session_user())
+    return _render_users()
+
+
+def _render_users(errors=None, form=None):
+    errors = errors or {}
+    return render_template("users.html", users=get_user_store().all(), roles=ROLES,
+                           me=_session_user(), errors=errors, form=form or {}), \
+        (400 if errors else 200)
 
 
 @app.route("/admin/users/new", methods=["POST"])
 def user_create():
-    stop = _admin_post_guard()
-    if stop:
-        return stop
-    temp = (request.form.get("password") or "").strip() or generate_temp_password()
+    form = request.form
+    if not _csrf_ok():
+        return _render_users({"_form": "הטופס פג תוקף. נסו שוב."}, form)
+    errors = {}
+    if not (form.get("name") or "").strip():
+        errors["name"] = "שדה חובה"
+    problem = email_problem(form.get("email"))
+    if problem:
+        errors["email"] = problem
+    given = (form.get("password") or "").strip()
+    if given and password_problems(given):
+        errors["password"] = "הסיסמה צריכה: " + "; ".join(password_problems(given))
+    if errors:
+        return _render_users(errors, form)
+    temp = given or generate_temp_password()
     try:
-        get_user_store().create(request.form.get("email"), request.form.get("name"),
-                                temp, role=request.form.get("role") or ROLE_USER,
-                                must_change=True)
+        get_user_store().create(form.get("email"), form.get("name"), temp,
+                                role=form.get("role") or ROLE_USER, must_change=True)
     except UserError as exc:
-        flash(str(exc))
-    else:
-        flash(f"המשתמש נוצר. סיסמה זמנית (מוצגת פעם אחת, מוסרים אותה למשתמש): {temp}")
+        return _render_users({exc.field or "_form": str(exc)}, form)
+    flash("המשתמש נוצר. סיסמה זמנית (מוצגת פעם אחת, מוסרים אותה למשתמש): " + temp)
     return redirect(url_for("users_page"))
 
 
